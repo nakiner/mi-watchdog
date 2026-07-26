@@ -1,0 +1,5 @@
+venv/
+token-extractor/
+__pycache__/
+*.pyc
+*.tar
