@@ -5,15 +5,21 @@ Pings a host and, if it stays down, **power-cycles a Xiaomi (Mi Home) smart plug
 ## Behavior
 
 ```
-host down for FAILURES x INTERVAL seconds
-  -> plug OFF -> OFF_DELAY seconds -> plug ON
+host down (no ping AND no TCP_PORTS answer) for FAILURES x INTERVAL seconds
+  -> guard host still reachable? (otherwise it's the network: do nothing)
+  -> plug OFF -> OFF_DELAY seconds (PSUs drain) -> plug ON (retried until confirmed)
   -> IPMI_DELAY seconds -> IPMI 'chassis power on' (skipped if BMC reports already on)
-  -> COOLDOWN before the next cycle is allowed
+  -> COOLDOWN before the next cycle; doubles (up to MAX_COOLDOWN) while the host
+     never comes back, resets once it is seen up
 ```
 
 - Legacy (`set_power`) and MIoT (`set_properties`, siid 2 / piid 1) plug protocols are both tried automatically — works with old and new plugs.
-- `--guard-host` (or `WATCHDOG_GUARD_HOST`): if this host is *also* dead, your own network is the problem and the plug is left alone.
-- `--dry-run` / `WATCHDOG_DRY_RUN=1`: logs what it would do, never touches the plug.
+- **The host counts as up if any probe answers**: ICMP, or any port in `WATCHDOG_TCP_PORTS` (for Proxmox `22,8006`). A busy host that drops ICMP is not cut.
+- `--guard-host` (or `WATCHDOG_GUARD_HOST`): use another machine **on the same LAN segment as the host** (not the router the container runs on). If it is *also* unreachable, the problem is the network and the plug is left alone.
+- **The plug always ends up ON**: ON is retried until the plug confirms it, and ON is also sent if an OFF could not be confirmed (its reply may just have been lost).
+- **The cooldown survives restarts**: it is stored in `WATCHDOG_STATE_FILE` (default `/data/watchdog-state.json`). Keep `/data` on persistent storage.
+- **IPMI uses a fresh session per attempt** (a separate process), so one failure no longer poisons every retry. If the BIOS is set to power on after AC loss, you can leave `WATCHDOG_IPMI_HOST` unset.
+- `--dry-run` / `WATCHDOG_DRY_RUN=1`: logs what it would do, never touches the plug. Use it during planned maintenance.
 
 ## Configuration (environment variables)
 
@@ -25,12 +31,15 @@ host down for FAILURES x INTERVAL seconds
 | `WATCHDOG_IPMI_HOST` | — | no | BMC address for IPMI power-on |
 | `WATCHDOG_IPMI_USER` | `ADMIN` | no | IPMI user |
 | `WATCHDOG_IPMI_PASS` | — | no | IPMI password |
-| `WATCHDOG_GUARD_HOST` | — | no | don't cycle if this is also unreachable |
+| `WATCHDOG_TCP_PORTS` | — | no | comma-separated ports; host is up if ping **or** any port answers (e.g. `22,8006`) |
+| `WATCHDOG_GUARD_HOST` | — | no | another LAN machine; don't cycle if this is also unreachable |
 | `WATCHDOG_INTERVAL` | `30` | no | seconds between checks |
-| `WATCHDOG_FAILURES` | `3` | no | consecutive failures before cycling (4 x 30 s = 120 s) |
-| `WATCHDOG_OFF_DELAY` | `10` | no | seconds the plug stays off |
-| `WATCHDOG_IPMI_DELAY` | `30` | no | wait after plug-on before IPMI (BMC needs time to boot; the probe retries for ~2 min) |
-| `WATCHDOG_COOLDOWN` | `600` | no | minimum seconds between cycles |
+| `WATCHDOG_FAILURES` | `10` | no | consecutive failures before cycling (10 x 30 s = 5 min) |
+| `WATCHDOG_OFF_DELAY` | `60` | no | seconds the plug stays off (PSU drain) |
+| `WATCHDOG_IPMI_DELAY` | `60` | no | wait after plug-on before IPMI (the probe then retries for ~5 min) |
+| `WATCHDOG_COOLDOWN` | `1200` | no | minimum seconds between cycles |
+| `WATCHDOG_MAX_COOLDOWN` | `14400` | no | cap for the doubling cooldown |
+| `WATCHDOG_STATE_FILE` | `/data/watchdog-state.json` | no | persisted cooldown; empty = in-memory only |
 | `WATCHDOG_ONCE` | — | no | `1` = single check then exit (exit 0 = up, 1 = down) |
 | `WATCHDOG_DRY_RUN` | — | no | `1` = log only, never touch the plug |
 
@@ -74,8 +83,8 @@ Image is multi-arch friendly (`python:3.13-alpine`); build on ARM64 for a RB5009
 /container env add name=watchdog key=WATCHDOG_IPMI_HOST  value=10.0.0.5
 /container env add name=watchdog key=WATCHDOG_IPMI_USER  value=<user>
 /container env add name=watchdog key=WATCHDOG_IPMI_PASS  value=<pass>
-/container env add name=watchdog key=WATCHDOG_FAILURES   value=4
-/container env add name=watchdog key=WATCHDOG_OFF_DELAY  value=30
+/container env add name=watchdog key=WATCHDOG_TCP_PORTS  value=22,8006
+/container env add name=watchdog key=WATCHDOG_GUARD_HOST value=10.0.0.30
 
 # container (RouterOS 7.20+ remote-image, or upload a docker-save tar and use file=)
 /container add remote-image=<you>/mi-watchdog:latest \

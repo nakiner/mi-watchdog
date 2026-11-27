@@ -13,5 +13,9 @@ RUN apk add --no-cache --virtual .build-deps gcc musl-dev linux-headers \
 
 COPY mi-plug-watchdog.py /usr/local/bin/mi-plug-watchdog.py
 
+# Persisted cooldown state (WATCHDOG_STATE_FILE): keep /data across restarts.
+RUN mkdir -p /data
+VOLUME /data
+
 # All configuration is passed via WATCHDOG_* env vars (see the script's --help).
 ENTRYPOINT ["python", "/usr/local/bin/mi-plug-watchdog.py"]
